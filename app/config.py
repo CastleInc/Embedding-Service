@@ -1,4 +1,3 @@
-from typing import Optional
 from dotenv import load_dotenv
 import os
 
@@ -27,6 +26,12 @@ class Config:
     EMBEDDING_API_BASE: str = os.getenv("EMBEDDING_API_BASE", "http://localhost:8000")
     EMBEDDING_DIM: int = int(os.getenv("EMBEDDING_DIM", 768))
     EMBEDDING_MAX_BATCH_SIZE: int = int(os.getenv("EMBEDDING_MAX_BATCH_SIZE", 128))
+
+    # Chunking Configuration
+    CHUNKING_ENABLED: bool = os.getenv("CHUNKING_ENABLED", "true").lower() == "true"
+    CHUNKING_STRATEGY: str = os.getenv("CHUNKING_STRATEGY", "recursive")  # recursive, sentence, semantic
+    CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", 512))
+    CHUNK_OVERLAP: int = int(os.getenv("CHUNK_OVERLAP", 50))
 
     # MongoDB Configuration
     MONGO_HOST: str = os.getenv("MONGO_HOST", "localhost")
@@ -71,8 +76,3 @@ class Config:
 
 # Global config instance
 config = Config()
-"""
-Configuration management for Embedding Service
-Loads and validates environment variables
-"""
-import os

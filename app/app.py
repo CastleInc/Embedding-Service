@@ -1,9 +1,6 @@
 import uvicorn
-import os
-import sys
 import logging
 from dotenv import load_dotenv
-from pathlib import Path
 from app.config import config
 
 # Configure logging
@@ -22,19 +19,16 @@ def main():
     port = config.PORT
     host = config.HOST
 
-    # Get SSL configuration if available (optional)
-   # ssl_keyfile = os.getenv("SSL_KEYFILE")
-    #ssl_certfile = os.getenv("SSL_CERTFILE")
-
-    logger.info(f"Starting Embedding Service on {host}:{port}")
+    logger.info(f"🚀 Starting Embedding Service on {host}:{port}")
+    logger.info(f"⚙️  Chunking: {'enabled' if config.CHUNKING_ENABLED else 'disabled'}")
+    if config.CHUNKING_ENABLED:
+        logger.info(f"📄 Chunk strategy: {config.CHUNKING_STRATEGY}, size: {config.CHUNK_SIZE}, overlap: {config.CHUNK_OVERLAP}")
 
     # Run the FastAPI app
     uvicorn.run(
-        "app.api:app",  # Updated to use the new api module
+        "app.api:app",
         host=host,
         port=port,
-        ssl_keyfile=ssl_keyfile,
-        ssl_certfile=ssl_certfile,
         reload=False,
         log_level="info"
     )
