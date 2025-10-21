@@ -2,22 +2,16 @@ import logging
 import threading
 from typing import Optional, Dict, List
 
-try:
-    from pymongo import MongoClient
-    from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
-except ImportError:
-    # If pymongo is not installed, define placeholder to avoid import errors
-    MongoClient = None
-    ConnectionFailure = Exception
-    ServerSelectionTimeoutError = Exception
-    logging.warning("pymongo not installed. MongoDB functionality will be disabled.")
+from pymongo import MongoClient
+from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
+
 from app.config import config
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 
-class MongoService:
+class MongoDbService:
     _instance = None
     _lock = threading.Lock()
 
@@ -39,7 +33,7 @@ class MongoService:
             self.database_name = database_name or config.MONGO_DATABASE_NAME
             self.client = None
             self.database = None
-            self.pool_settings = {
+            self.pool_set = {
                 'minPoolSize': min_pool_size or config.MONGO_MIN_POOL_SIZE,
                 'maxPoolSize': max_pool_size or config.MONGO_MAX_POOL_SIZE,
                 'maxIdleTimeMS': max_idle_time_ms,
@@ -52,8 +46,9 @@ class MongoService:
 
     def connect(self):
         try:
-            self.client = MongoClient(self.connection_string, **self.pool_settings)
+            self.client = MongoClient(self.connection_string, **self.pool_set)
             self.database = self.client[self.database_name]
+            logger.info("MongoDB connection successful")
         except (ConnectionFailure, ServerSelectionTimeoutError) as e:
             logger.error(f"Failed to connect to MongoDB: {e}")
             raise
@@ -109,22 +104,23 @@ class MongoService:
     def aggregate(self, collection_name: str, pipeline: List[Dict]) -> List[Dict]:
         try:
             collection = self.get_collection(collection_name)
-            return list(collection.aggregate(pipeline))
+            result = collection.aggregate(pipeline)
+            return list(result)
         except Exception as e:
             logger.error(f"Error in aggregation: {e}")
             raise
 
 
-class PromptRepository:
-    def __init__(self, mongo_service: MongoService):
+class PromptsRepository:
+    def __init__(self, mongo_service: MongoDbService):
         self.mongo_service = mongo_service
-        self.collection_name = "prompts"
+        self.collection_name = "prompts" # Assuming a collection name for prompts
 
     def get_by_key(self, key: str) -> Optional[Dict]:
-        key = str(key) # Assuming key is a simple string for filtering
+        """Gets a prompt by its key (assuming 'key' is a simple string for filtering)"""
         filter_query = {"key": key}
         return self.mongo_service.find_one(self.collection_name, filter_query)
 
 # Note: The code snippet shows definitions for additional methods in a service (e.g., in a different part of the file
-# that wasn't fully captured, or an associated file) but the captured code ends with a `PromptRepository` class
-# that uses the `MongoService`.
+# that wasn't fully captured, or an associated file) but the captured code ends with a 'PromptsRepository' class
+# that uses the 'MongoDbService'.

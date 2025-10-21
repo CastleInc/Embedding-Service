@@ -2,7 +2,7 @@
 Embedding Service Package
 A comprehensive FastAPI service for embeddings and RAG
 
-Refactored into modular components for better maintainability
+Refactored with a flat, simple structure
 """
 
 __version__ = "1.0.0"
