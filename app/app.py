@@ -1,38 +1,32 @@
-import uvicorn
-import logging
-from dotenv import load_dotenv
-from app.config import config
+if __name__ == "__main__":
+    import uvicorn
+    import os
+    import sys
+    from dotenv import load_dotenv
+    from pathlib import Path
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+    # Add parent directory to Python path
+    parent_dir = Path(__file__).resolve().parent.parent
+    if str(parent_dir) not in sys.path:
+        sys.path.insert(0, str(parent_dir))
 
-
-def main():
-    """Main entry point for the embedding service."""
+    # Load base .env
     load_dotenv()
 
-    # Get configuration from centralized config
-    port = config.PORT
-    host = config.HOST
+    # Ensure VAULT_PATH is set
+    vault_path_env = os.getenv("VAULT_PATH")
+    if not vault_path_env:
+        print("Error: VAULT_PATH environment variable is not set.", file=sys.stderr)
+        sys.exit(1)
 
-    logger.info(f"🚀 Starting Embedding Service on {host}:{port}")
-    logger.info(f"⚙️  Chunking: {'enabled' if config.CHUNKING_ENABLED else 'disabled'}")
-    if config.CHUNKING_ENABLED:
-        logger.info(f"📄 Chunk strategy: {config.CHUNKING_STRATEGY}, size: {config.CHUNK_SIZE}, overlap: {config.CHUNK_OVERLAP}")
+    dotenv_path = Path(vault_path_env)
+    print(f"Loading environment variables from: {dotenv_path}")
+    load_dotenv(dotenv_path=dotenv_path)
 
-    # Run the FastAPI app
     uvicorn.run(
         "app.api:app",
-        host=host,
-        port=port,
-        reload=False,
-        log_level="info"
+        host="0.0.0.0",
+        port=int(os.getenv("PORT")),
+        # ssl_keyfile=os.getenv("SSL_KEYFILE"),
+        # ssl_certfile=os.getenv("SSL_CERTFILE"),
     )
-
-
-if __name__ == "__main__":
-    main()

@@ -1,167 +1,140 @@
-import os
-import logging
-from typing import List, Iterable, Optional, Any
+# fast_pipeline_option_a_sync_v2.py
+# Sync ElasticSearch client + direct bulk() call with modern API (no helpers)
+# HTTP compression, and detailed timing to pinpoint where time is spent.
 
+import base64
+from typing import List, Iterable
 import numpy as np
-
+from pydantic import BaseModel, Field
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from llama_index.core.embeddings import BaseEmbedding
 
-from dotenv import load_dotenv
-from .config import config
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-load_dotenv()
-
-# Setup logging
-logger = logging.getLogger(__name__)
+# Triton client (BYTES base64 + shape fallback + mean pooling)
 
 
-# --- Utility Functions ---
-
-def batch(iterable: Iterable, n: int = 1) -> Iterable[List[str]]:
-    """Yield successive n-sized chunks from iterable."""
-    l = len(iterable)
-    for ndx in range(0, l, n):
-        yield iterable[ndx:min(ndx + n, l)]
+def _batched(iterable: List[str], n: int) -> Iterable[List[str]]:
+    for i in range(0, len(iterable), n):
+        yield iterable[i:i + n]
 
 
-# --- Main Embedding Class ---
+class TritonNomicEmbedding(BaseEmbedding, BaseModel):
+    host: str = Field(default="http://localhost:8000", description="Triton base URL, e.g. http://host:8000")
+    timeout: int = Field(default=60)
+    embedding_dim: int = 768
+    max_batch: int = 128
+    _session: requests.Session = None
 
-class TritonNomicEmbedding(BaseEmbedding):
-    """
-    Nomic embedding client using official Nomic SDK (required for free tier).
-    """
-    model_url: str = config.EMBEDDING_API_BASE
-    model_name: str = config.EMBEDDING_MODEL_NAME
-    embedding_dim: int = config.EMBEDDING_DIM
-    max_batch_size: int = config.EMBEDDING_MAX_BATCH_SIZE
-    api_key: str = os.getenv("NOMIC_API_KEY", "")
-    nomic_client: Optional[Any] = None
+    model_config = {
+        "arbitrary_types_allowed": True,
+        "extra": "allow",
+        "validate_assignment": True
+    }
 
-    def __init__(self,
-                 model_url: str = None,
-                 model_name: str = None,
-                 embedding_dim: int = None,
-                 max_batch_size: int = None,
-                 api_key: str = None,
-                 **kwargs):
-        super().__init__(**kwargs)
-        self.model_url = model_url or config.EMBEDDING_API_BASE
-        self.model_name = model_name or config.EMBEDDING_MODEL_NAME
-        self.embedding_dim = embedding_dim if embedding_dim is not None else config.EMBEDDING_DIM
-        self.max_batch_size = max_batch_size or config.EMBEDDING_MAX_BATCH_SIZE
-        self.api_key = api_key or os.getenv("NOMIC_API_KEY", "")
-        self._initialize_nomic_client()
+    def _ensure_session(self):
+        if self._session is None:
+            s = requests.Session()
+            retries = Retry(total=3, backoff_factor=0.2,
+                            status_forcelist=(429, 500, 502, 503, 504))
+            adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=retries)
+            s.mount("http://", adapter)
+            s.mount("https://", adapter)
+            s.headers.update({"Connection": "keep-alive"})
+            self._session = s
+        return self._session
 
-    def _initialize_nomic_client(self):
-        """Initialize the Nomic SDK client (required for free tier)."""
+    @staticmethod
+    def _to_b64_bytes(texts: List[str]) -> List[str]:
+        return [base64.b64encode(t.encode("utf-8")).decode("ascii") for t in texts]
+
+    def _post_and_parse(self, texts: List[str], shape: List[int] = None) -> np.ndarray:
+        s = self._ensure_session()
+        embed_url = f"{self.host}/v2/models/{self.model}/infer"
+        payload = {
+            "inputs": [{
+                "name": "TEXT",
+                "datatype": "BYTES",
+                "shape": [len(texts), 1],
+                "data": self._to_b64_bytes(texts)
+            }]
+        }
+
+        r = s.post(embed_url, json=payload, timeout=self.timeout, verify=False)
+        if r.status_code >= 400:
+            raise requests.HTTPError(f"Triton error for input shape {shape}: ({r.status_code}) {r.reason}\n{r.text}")
+
+        out = r.json()
+        data = out["outputs"][0]
+        data_out = data["data"]
+        out_shape = data.get("shape")
+
+        arr = np.asarray(data_out, dtype=np.float32)
         try:
-            import nomic
-            from nomic import embed
+            arr = arr.reshape(out_shape)
+        except Exception:
+            pass
+        return arr
 
-            # Login with API key
-            nomic.login(self.api_key)
-            self.nomic_client = embed
-            logger.info("✅ Nomic SDK initialized successfully")
-        except ImportError:
-            logger.warning("Nomic SDK not installed. Install with: pip install nomic")
-            self.nomic_client = None
-        except Exception as e:
-            logger.error(f"Failed to initialize Nomic SDK: {e}")
-            self.nomic_client = None
+    def _normalize_to_batch768(self, arr: np.ndarray, batch_size: int) -> np.ndarray:
+        """
+        Normalize Triton output to shape [batch_size, embedding_dim].
+
+        Handles:
+          - [batch, seq, dim]  -> mean over seq
+          - [batch, dim]       -> return / pool / tile to batch_size
+          - [dim]              -> tile to batch_size
+        """
+        dim = self.embedding_dim
+        if arr.ndim == 3 and arr.shape[-1] == dim:
+            return arr.mean(axis=1).astype(np.float32)
+        if arr.ndim == 2 and arr.shape[-1] == dim:
+            if arr.shape[0] == batch_size:
+                return arr.astype(np.float32)
+            if arr.shape[0] < batch_size:
+                return np.tile(arr, (batch_size // arr.shape[0] + (batch_size % arr.shape[0] > 0), 1))[
+                       :batch_size].astype(np.float32)
+            seg = arr.shape[0] // batch_size
+            if seg > 0:
+                return arr.reshape(batch_size, seg, dim).mean(axis=1).astype(np.float32)
+            return arr[:batch_size].astype(np.float32)
+        if arr.ndim == 1 and arr.size == dim:
+            return np.tile(arr.reshape(1, dim), (batch_size, 1)).astype(np.float32)
+        raise ValueError(f"Unexpected Triton output shape {arr.shape}; cannot normalize to [batch, {dim}]")
 
     def _infer_once(self, texts: List[str]) -> np.ndarray:
-        """
-        Performs a single inference request using the Nomic SDK.
-        """
-        if self.nomic_client is None:
-            raise RuntimeError("Nomic SDK not initialized. Install with: pip install nomic")
-
         try:
-            # Use Nomic SDK for embeddings (free tier compatible)
-            logger.info(f"Generating embeddings for {len(texts)} texts using Nomic SDK...")
+            arr = self._post_and_parse(texts, [len(texts)])
+        except requests.HTTPError:
+            arr = self._post_and_parse(texts, [1])
+        return self._normalize_to_batch768(arr, len(texts))
 
-            # Call Nomic embed API through SDK
-            result = self.nomic_client.text(
-                texts=texts,
-                model=self.model_name,
-                task_type="search_document"
-            )
-
-            # Extract embeddings from result
-            embeddings = result['embeddings']
-
-            # Convert to numpy array [B, D]
-            arr = np.asarray(embeddings, dtype=np.float32)
-            logger.info(f"✅ Generated {len(embeddings)} embeddings of dimension {arr.shape[1]}")
-            return arr
-
-        except Exception as e:
-            logger.error(f"Error generating embeddings with Nomic SDK: {e}")
-            raise
-
-    def _normalize_embeddings(self, arr: np.ndarray) -> np.ndarray:
-        """
-        Normalize embeddings using L2 normalization.
-        """
-        if arr.ndim == 1:
-            arr = arr[np.newaxis, :]
-
-        # L2 Normalization
-        norm = np.linalg.norm(arr, axis=1, keepdims=True)
-        norm[norm == 0] = 1e-12  # Avoid division by zero
-        arr = arr / norm
-
-        return arr.astype(np.float32)
-
-    def _get_embeddings(self, texts: List[str]) -> List[List[float]]:
-        """
-        The main method to get embeddings, handling batching.
-        """
+    def get_embeddings(self, texts: List[str]) -> List[List[float]]:
         if not texts:
             return []
+        arrays = []
+        for batch in _batched(texts, self.max_batch):
+            arrays.append(self._infer_once(batch))
+        return np.vstack(arrays).tolist()
 
-        results = []
-        # Batch texts to respect max_batch_size
-        for batch_texts in batch(texts, self.max_batch_size):
-            # Generate embeddings using Nomic SDK
-            arr = self._infer_once(batch_texts)
-
-            # Normalize embeddings
-            normalized_arr = self._normalize_embeddings(arr)
-
-            # Convert to list and append
-            results.append(normalized_arr.tolist())
-
-        # Flatten the list of lists
-        return [item for sublist in results for item in sublist]
-
-    # --- LlamaIndex Hooks ---
-
+    # LlamaIndex hooks
     def _get_text_embedding(self, text: str) -> List[float]:
-        """Get text embedding."""
-        return self._get_embeddings([text])[0]
-
-    def _get_query_embedding(self, query: str) -> List[float]:
-        """Get query embedding."""
-        return self._get_text_embedding(query)
-
-    async def _aget_query_embedding(self, query: str) -> List[float]:
-        """Asynchronously get query embedding (uses sync method for simplicity)."""
-        return self._get_query_embedding(query)
+        return self.get_embeddings([text])[0]
 
     def _get_text_embeddings(self, texts: List[str]) -> List[List[float]]:
-        """Get batch text embeddings."""
-        return self._get_embeddings(texts)
+        return self.get_embeddings(texts)
 
-    async def _aget_text_embeddings(self, texts: List[str]) -> List[List[float]]:
-        """Asynchronously get batch text embeddings (uses sync method for simplicity)."""
-        return self._get_text_embeddings(texts)
+    def _get_query_embedding(self, query: str) -> List[float]:
+        return self.get_text_embedding(query)
 
-    def _create_embeddings(self, texts: List[str]) -> List[List[float]]:
-        """Create embeddings (alias for _get_text_embeddings)."""
-        return self._get_text_embeddings(texts)
+    async def _aget_query_embedding(self, query: str) -> List[float]:
+        return self.get_query_embedding(query)
 
-    def get_query_embedding(self, query: str) -> List[float]:
-        return self._get_query_embedding(query)
+    def create_embeddings(self, texts: List[str]) -> List[List[float]]:
+        return self.get_embeddings(texts)
 
-    __all__ = ["TritonNomicEmbedding", "batch"]
+
+__all__ = ["TritonNomicEmbedding"]

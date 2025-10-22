@@ -1,15 +1,7 @@
 """
-Embedding Service Package
-A comprehensive FastAPI service for embeddings and RAG
-
-Refactored into modular components for better maintainability
+Embedding Service - A modular FastAPI application for document retrieval and embedding.
 """
+from .api import app
 
-__version__ = "1.0.0"
+__all__ = ["app"]
 
-# Import key components for easy access
-from app.api import app
-from app.config import config
-from app.services import service_manager
-
-__all__ = ["app", "config", "service_manager"]

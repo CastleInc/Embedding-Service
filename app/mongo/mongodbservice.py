@@ -1,23 +1,14 @@
 import logging
 import threading
 from typing import Optional, Dict, List
-
-try:
-    from pymongo import MongoClient
-    from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
-except ImportError:
-    # If pymongo is not installed, define placeholder to avoid import errors
-    MongoClient = None
-    ConnectionFailure = Exception
-    ServerSelectionTimeoutError = Exception
-    logging.warning("pymongo not installed. MongoDB functionality will be disabled.")
-from app.config import config
+from pymongo import MongoClient
+from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 
-class MongoService:
+class MongoDBService:
     _instance = None
     _lock = threading.Lock()
 
@@ -116,7 +107,7 @@ class MongoService:
 
 
 class PromptRepository:
-    def __init__(self, mongo_service: MongoService):
+    def __init__(self, mongo_service: MongoDBService):
         self.mongo_service = mongo_service
         self.collection_name = "prompts"
 

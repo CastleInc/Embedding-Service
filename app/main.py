@@ -13,7 +13,6 @@ from llama_index.core import VectorStoreIndex
 from contextlib import asynccontextmanager
 from llama_index.core.prompts import PromptTemplate
 from dotenv import load_dotenv
-from app.config import config
 from app.triton_nomic_embedding import TritonNomicEmbedding
 
 logging.basicConfig(level=logging.INFO)
