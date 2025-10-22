@@ -171,20 +171,25 @@ def ingest_documents(docs: List[Document], index_name: str) -> Dict[str, Optiona
 
     config = load_config()
 
-    # 1) Try Nomic embeddings if API key present
-    nomic_key = getattr(config, "nomic_api_key", "") or os.getenv("NOMIC_API_KEY", "")
+    # 1) Try Nomic embeddings if API key present (from config only)
+    nomic_key = getattr(config, "nomic_api_key", "")
     if nomic_key:
         try:
             nomic_model = getattr(config, "embedding_model_name", "nomic-embed-text-v1.5")
             nomic_api_base = getattr(config, "embedding_api_base", "https://api-atlas.nomic.ai/v1")
             embed_model = NomicEmbedding(api_base=nomic_api_base, api_key=nomic_key, model=nomic_model)
             store = ensure_es_store(index_name=index_name, config=config)
-            logger.info(f"Indexing {len(docs)} documents into index '{index_name}' with Nomic embeddings ...")
+            logger.info(
+                f"Indexing {len(docs)} docs into '{index_name}' with Nomic embeddings (base={nomic_api_base}, model={nomic_model}) ..."
+            )
             VectorStoreIndex.from_documents(docs, vector_store=store, embed_model=embed_model)
             logger.info("Ingestion complete (with Nomic embeddings).")
             return {"used_embeddings": True, "provider": "nomic"}
         except Exception as e:
-            logger.warning(f"Nomic embedding path failed ({e}); trying Triton next.")
+            logger.warning(
+                f"Nomic embedding path failed (base={getattr(config,'embedding_api_base',None)}, "
+                f"model={getattr(config,'embedding_model_name',None)}): {e}"
+            )
 
     # 2) Try Triton (self-hosted) embeddings if TRITON_HOST present
     triton_host = os.getenv("TRITON_HOST")
@@ -193,12 +198,12 @@ def ingest_documents(docs: List[Document], index_name: str) -> Dict[str, Optiona
             model_name = getattr(config, "embedding_model_name", "nomic-embed-text-v1.5")
             embed_model = TritonNomicEmbedding(host=triton_host, model=model_name)
             store = ensure_es_store(index_name=index_name, config=config)
-            logger.info(f"Indexing {len(docs)} documents into index '{index_name}' with Triton embeddings at {triton_host} ...")
+            logger.info(f"Indexing {len(docs)} documents into index '{index_name}' with Triton embeddings at {triton_host} (model={model_name}) ...")
             VectorStoreIndex.from_documents(docs, vector_store=store, embed_model=embed_model)
             logger.info("Ingestion complete (with Triton embeddings).")
             return {"used_embeddings": True, "provider": "triton"}
         except Exception as e:
-            logger.warning(f"Triton embedding path failed ({e}); falling back to BM25-only indexing.")
+            logger.warning(f"Triton embedding path failed (host={triton_host}, model={model_name}): {e}")
 
     # 3) Fallback: BM25-only indexing
     _bm25_fallback_index(index_name=index_name, docs=docs)

@@ -50,6 +50,11 @@ class EmbeddingResponse(BaseModel):
     provider: str
 
 
+class ProviderStatus(BaseModel):
+    nomic: dict
+    triton: dict
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for FastAPI application."""
@@ -57,6 +62,13 @@ async def lifespan(app: FastAPI):
 
     # Load configuration
     config = load_config()
+    try:
+        has_key = bool(getattr(config, "nomic_api_key", ""))
+        logger.info(
+            f"Config loaded: Nomic base={getattr(config,'embedding_api_base',None)}, model={getattr(config,'embedding_model_name',None)}, key_present={has_key}"
+        )
+    except Exception:
+        pass
 
     # Initialize services
     service_manager.initialize(config)
@@ -137,10 +149,9 @@ async def get_embeddings_endpoint(body: EmbeddingRequest):
     # Prefer Nomic if key is present
     if cfg.nomic_api_key:
         try:
-            model_name = cfg.embedding_model_name
-            nomic = NomicEmbedding(api_base=cfg.embedding_api_base, api_key=cfg.nomic_api_key, model=model_name)
+            nomic = NomicEmbedding.from_config()
             embs = nomic.create_embeddings(texts)
-            return EmbeddingResponse(embeddings=embs, model=model_name, provider="nomic")
+            return EmbeddingResponse(embeddings=embs, model=nomic.model, provider="nomic")
         except Exception as e:
             logger.warning(f"Nomic embeddings failed: {e}")
             # fall through to Triton
@@ -158,3 +169,33 @@ async def get_embeddings_endpoint(body: EmbeddingRequest):
             logger.warning(f"Triton embeddings failed: {e}")
 
     raise HTTPException(status_code=503, detail="No working embedding provider (Nomic or Triton) is configured or reachable.")
+
+
+@app.get("/v1/provider-status", response_model=ProviderStatus)
+async def provider_status():
+    cfg = load_config()
+    status = {"nomic": {"configured": bool(cfg.nomic_api_key), "ok": False, "error": None},
+              "triton": {"configured": False, "ok": False, "error": None}}
+
+    # Nomic test
+    if cfg.nomic_api_key:
+        try:
+            nomic = NomicEmbedding.from_config()
+            _ = nomic.create_embeddings(["ping"])  # tiny test
+            status["nomic"]["ok"] = True
+        except Exception as e:
+            status["nomic"]["error"] = str(e)[:500]
+
+    # Triton test
+    import os as _os
+    triton_host = _os.getenv("TRITON_HOST")
+    status["triton"]["configured"] = bool(triton_host)
+    if triton_host:
+        try:
+            triton = TritonNomicEmbedding(host=triton_host, model=cfg.embedding_model_name)
+            _ = triton.create_embeddings(["ping"])  # tiny test
+            status["triton"]["ok"] = True
+        except Exception as e:
+            status["triton"]["error"] = str(e)[:500]
+
+    return ProviderStatus(**status)
